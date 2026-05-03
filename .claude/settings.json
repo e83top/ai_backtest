@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c ' *)",
+      "Bash(python grid_search.py --data data/raw/MNQ_06-26_0401_0428_1min.parquet --phase A)",
+      "Bash(python report_generator.py --phase A)",
+      "Bash(python grid_search.py --data data/raw/MNQ_06-26_0401_0428_1min.parquet --phase B --session S1,S2 --strategy TrendMACD,CloudBB,Reversal)",
+      "Bash(python grid_search.py --data data/raw/MNQ_06-26_0401_0428_1min.parquet --phase C --session S1,S2 --strategy TrendMACD,CloudBB,Reversal)",
+      "Bash(python grid_search.py --data data/raw/MNQ_06-26_0401_0428_1min.parquet --phase D --strategy TrendMACD,CloudBB,Reversal)",
+      "Bash(python report_generator.py --phase D)",
+      "Bash(python grid_search.py --data data/raw/MNQ_06-26_0401_0428_1min.parquet --phase A --timeframe 2,3,5)",
+      "Bash(python grid_search.py --data data/raw/MNQ_06-26_0401_0428_1min.parquet --phase B --timeframe 5)",
+      "Bash(python grid_search.py --data data/raw/MNQ_06-26_0401_0428_1min.parquet --phase C --timeframe 5)",
+      "Bash(python grid_search.py --data data/raw/MNQ_06-26_0401_0428_1min.parquet --phase D --timeframe 5)",
+      "Bash(python grid_search.py --data data/raw/MNQ_06-26_0401_0428_1min.parquet --phase B --timeframe 2)",
+      "Bash(python grid_search.py --data data/raw/MNQ_06-26_0401_0428_1min.parquet --phase C --timeframe 2)",
+      "Bash(python data/tick_aggregator.py data/raw/MNQ_tick_0401_0430.csv)"
+    ],
+    "additionalDirectories": [
+      "c:\\Users\\et377\\OneDrive\\바탕 화면\\backtest"
+    ]
+  }
+}

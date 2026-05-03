@@ -1,0 +1,271 @@
+// ============================================================
+//  IchiStaircase_Strategy.pine  v1.0
+//  TradingView Pine Script v5
+//
+//  종목    : MNQ (마이크로 나스닥 선물) — 트레이딩뷰 수동 테스트용
+//  틱 크기 : 0.25 포인트 / 틱 가치 : $0.50
+//
+//  진입 프로세스 (2단계 순차 조건):
+//    Step 1a: MACD선이 Signal선을 크로스 (골드/데드)
+//    Step 1b: MACD선이 0선 위(롱) / 아래(숏) 위치
+//    Step 2 : EMA8이 Basis(Ichi-Staircase 중심선)를 크로스
+//    옵션   : UseTrendFilter=true 시 Price > EMA200(롱) / Price < EMA200(숏)
+//
+//  청산:
+//    ScaleOut: TargetTicks 도달 시 50% 청산 -> 나머지 TrailingStop
+//    불타기  : 수익 >= PyramidTriggerTicks -> 추가 진입, SL -> BE(본절)
+//
+//  변경 이력:
+//    v1.0  2026-05-03  최초 작성 (NT8 IchiStaircaseStrategy.cs 기반)
+//    v1.1  2026-05-03  중심선(Basis) 모드 옵션 추가
+//                       - Ichi모드: (HH+LL)/2 (기존)
+//                       - SMA모드:  SMA(Close, Length)
+// ============================================================
+
+//@version=5
+strategy(
+     title         = "IchiStaircase Strategy v1.1",
+     shorttitle    = "IchiSC",
+     overlay       = true,
+     margin_long   = 100,
+     margin_short  = 100,
+     default_qty_type  = strategy.fixed,
+     default_qty_value = 2,          // ScaleOut용 기본 2계약
+     commission_type   = strategy.commission.cash_per_contract,
+     commission_value  = 0.62,       // 왕복 $1.24 (편도 $0.62)
+     slippage      = 1               // 1틱 슬리피지
+ )
+
+// ─── 입력 파라미터 ──────────────────────────────────────────────────────────
+
+// 채널 설정
+i_length         = input.int(20,   "Length (기준 기간)",      minval=5,   maxval=100,  group="채널 설정")
+i_bandMult       = input.float(0.7,"Band Multiplier",         minval=0.1, maxval=3.0, step=0.1, group="채널 설정")
+i_basisMode      = input.string("Ichi", "중심선(Basis) 방식",
+                     options=["Ichi", "SMA"],
+                     tooltip="Ichi: (최고가+최저가)/2  |  SMA: 종가의 단순이동평균",
+                     group="채널 설정")
+
+// MACD 설정
+i_macdFast       = input.int(5,    "MACD Fast",               minval=2,   maxval=50,   group="MACD 설정")
+i_macdSlow       = input.int(10,   "MACD Slow",               minval=2,   maxval=100,  group="MACD 설정")
+i_macdSignal     = input.int(16,   "MACD Signal (SMA)",       minval=2,   maxval=50,   group="MACD 설정")
+
+// 추세 필터
+i_useTrendFilter = input.bool(false, "EMA200 추세 필터 사용",                           group="추세 필터")
+
+// 세션 필터 (트레이딩뷰 session 형식: "HHMM-HHMM")
+i_useSession     = input.bool(true,  "세션 필터 사용",                                  group="세션 설정")
+i_session        = input.session("0930-1130", "세션 시간 (ET 기준)",                    group="세션 설정")
+
+// 리스크 설정
+i_stopTicks      = input.int(80,   "손절 (틱)",               minval=10,  maxval=300,  group="리스크 설정")
+i_targetTicks    = input.int(240,  "ScaleOut 1차 익절 (틱)",  minval=10,  maxval=600,  group="리스크 설정")
+i_trailTicks     = input.int(60,   "트레일링 거리 (틱)",      minval=5,   maxval=200,  group="리스크 설정")
+
+// 불타기 설정
+i_pyramidOn      = input.bool(false, "불타기 사용",                                      group="불타기 설정")
+i_pyramidTicks   = input.int(30,   "불타기 트리거 (틱)",      minval=10,  maxval=200,  group="불타기 설정")
+
+// 시각화
+i_showBands      = input.bool(true,  "밴드 표시",                                        group="시각화")
+i_showEma8       = input.bool(true,  "EMA8 표시",                                        group="시각화")
+i_showEma200     = input.bool(true,  "EMA200 표시",                                      group="시각화")
+i_showSignals    = input.bool(true,  "진입 신호 표시",                                   group="시각화")
+
+// ─── 지표 계산 ──────────────────────────────────────────────────────────────
+
+// Ichi-Staircase 채널
+hh        = ta.highest(high, i_length)
+ll        = ta.lowest(low,   i_length)
+
+// 중심선(Basis) 방식 선택
+// Ichi 모드: (최고가 + 최저가) / 2  — 일목균형표 기준선 방식
+// SMA  모드: SMA(Close, Length)     — 단순이동평균 방식
+basis     = i_basisMode == "SMA" ? ta.sma(close, i_length) : (hh + ll) / 2.0
+
+// 밴드 폭은 항상 HH-LL 기반 (모드에 무관하게 변동성 반영)
+bandRange = (hh - ll) / 2.0
+upperBand = basis + bandRange * i_bandMult
+lowerBand = basis - bandRange * i_bandMult
+
+// EMA
+ema8      = ta.ema(close, 8)
+ema200    = ta.ema(close, 200)
+
+// MACD (커스텀: EMA5-EMA10, Signal=SMA16)
+macdLine   = ta.ema(close, i_macdFast) - ta.ema(close, i_macdSlow)
+signalLine = ta.sma(macdLine, i_macdSignal)
+macdHist   = macdLine - signalLine
+
+// ─── 세션 필터 ──────────────────────────────────────────────────────────────
+// 트레이딩뷰: timezone="America/New_York" 으로 ET 기준 세션 판단
+inSession = i_useSession ? not na(time(timeframe.period, i_session, "America/New_York")) : true
+
+// ─── Step 1: MACD 선행 조건 — 상태 기억(State Tracking) ────────────────────
+// var 변수: 봉이 바뀌어도 값이 유지됨 (Pine Script 상태 기억 핵심)
+var bool isMacdLongReady  = false
+var bool isMacdShortReady = false
+
+// 크로스 감지 (이전봉 vs 현재봉 — 1회만 true)
+macdGoldCross = ta.crossover(macdLine,  signalLine)
+macdDeadCross = ta.crossunder(macdLine, signalLine)
+
+// 롱 준비 SET: 골드크로스 발생 + MACD > 0
+if macdGoldCross and macdLine > 0
+    isMacdLongReady  := true
+    isMacdShortReady := false  // 반대 방향 동시 방지
+
+// 숏 준비 SET: 데드크로스 발생 + MACD < 0
+if macdDeadCross and macdLine < 0
+    isMacdShortReady := true
+    isMacdLongReady  := false  // 반대 방향 동시 방지
+
+// 크로스 발생 후 다음 봉에서 MACD가 0선을 넘어오는 경우도 준비 허용
+// (0선 근처에서 크로스 후 다음봉에 0선 돌파하는 경우 대응)
+if not isMacdLongReady  and macdLine > signalLine and macdLine > 0
+    isMacdLongReady  := true
+if not isMacdShortReady and macdLine < signalLine and macdLine < 0
+    isMacdShortReady := true
+
+// 반대 크로스 발생 시 RESET
+if macdDeadCross
+    isMacdLongReady  := false
+if macdGoldCross
+    isMacdShortReady := false
+
+// 세션 종료 시 플래그 초기화
+if not inSession
+    isMacdLongReady  := false
+    isMacdShortReady := false
+
+// ─── Step 2: EMA8 x Basis 크로스 (진입 트리거) ──────────────────────────────
+// isMacdLongReady/ShortReady 상태에서 EMA8 크로스 발생 시 즉시 진입
+ema8CrossUp   = ta.crossover(ema8,  basis)  // EMA8 상향 돌파
+ema8CrossDown = ta.crossunder(ema8, basis)  // EMA8 하향 돌파
+
+// ─── 추세 필터 ──────────────────────────────────────────────────────────────
+trendLong  = i_useTrendFilter ? close > ema200 : true
+trendShort = i_useTrendFilter ? close < ema200 : true
+
+// ─── 최종 진입 조건 ──────────────────────────────────────────────────────────
+// Step 1(상태 기억) 충족 후 Step 2(트리거) 발생 시 즉시 진입
+longCondition  = inSession and isMacdLongReady  and ema8CrossUp   and trendLong
+shortCondition = inSession and isMacdShortReady and ema8CrossDown and trendShort
+
+// 진입 후 준비 플래그 소비 (재진입 방지 — 다음 크로스까지 대기)
+if longCondition
+    isMacdLongReady  := false
+if shortCondition
+    isMacdShortReady := false
+
+// ─── 틱 크기 (MNQ: 0.25) ────────────────────────────────────────────────────
+tickSize  = syminfo.mintick
+stopDist  = i_stopTicks   * tickSize
+targetDist = i_targetTicks * tickSize
+trailDist  = i_trailTicks  * tickSize
+pyrDist    = i_pyramidTicks * tickSize
+
+// ─── 진입 실행 ──────────────────────────────────────────────────────────────
+if longCondition
+    strategy.entry("Long",  strategy.long,  qty=2, comment="L-Entry")
+
+if shortCondition
+    strategy.entry("Short", strategy.short, qty=2, comment="S-Entry")
+
+// ─── 청산 — 롱 포지션 ────────────────────────────────────────────────────────
+if strategy.position_size > 0
+    entryPrice = strategy.position_avg_price
+
+    // 고정 SL
+    strategy.exit("Long-SL",   from_entry="Long",
+                  stop   = entryPrice - stopDist,
+                  comment= "L-Stop")
+
+    // ScaleOut 1차: TargetTicks 도달 시 1계약 청산
+    strategy.exit("Long-Scale", from_entry="Long",
+                  qty    = 1,
+                  limit  = entryPrice + targetDist,
+                  comment= "L-ScaleOut")
+
+    // ScaleOut 2차: 나머지 1계약 트레일링
+    strategy.exit("Long-Trail", from_entry="Long",
+                  qty         = 1,
+                  trail_price = entryPrice + targetDist,
+                  trail_offset= trailDist,
+                  comment     = "L-Trail")
+
+    // 불타기 (수익 >= PyramidTriggerTicks 시 1계약 추가)
+    if i_pyramidOn and strategy.position_size == 2
+        if close >= entryPrice + pyrDist
+            strategy.entry("Long-Pyr", strategy.long, qty=1, comment="L-Pyramid")
+            // BE SL 이동
+            strategy.exit("Long-BE", from_entry="Long",
+                          stop   = entryPrice,
+                          comment= "L-BE")
+
+// ─── 청산 — 숏 포지션 ────────────────────────────────────────────────────────
+if strategy.position_size < 0
+    entryPrice = strategy.position_avg_price
+
+    // 고정 SL
+    strategy.exit("Short-SL",   from_entry="Short",
+                  stop   = entryPrice + stopDist,
+                  comment= "S-Stop")
+
+    // ScaleOut 1차: TargetTicks 도달 시 1계약 청산
+    strategy.exit("Short-Scale", from_entry="Short",
+                  qty    = 1,
+                  limit  = entryPrice - targetDist,
+                  comment= "S-ScaleOut")
+
+    // ScaleOut 2차: 나머지 1계약 트레일링
+    strategy.exit("Short-Trail", from_entry="Short",
+                  qty         = 1,
+                  trail_price = entryPrice - targetDist,
+                  trail_offset= trailDist,
+                  comment     = "S-Trail")
+
+    // 불타기
+    if i_pyramidOn and strategy.position_size == -2
+        if close <= entryPrice - pyrDist
+            strategy.entry("Short-Pyr", strategy.short, qty=1, comment="S-Pyramid")
+            strategy.exit("Short-BE", from_entry="Short",
+                          stop   = entryPrice,
+                          comment= "S-BE")
+
+// ─── 시각화 ──────────────────────────────────────────────────────────────────
+
+// Basis 및 밴드
+plot(i_showBands ? basis     : na, "Basis",     color=color.new(color.blue,  0), linewidth=2)
+plot(i_showBands ? upperBand : na, "UpperBand", color=color.new(color.gray, 40), linewidth=1)
+plot(i_showBands ? lowerBand : na, "LowerBand", color=color.new(color.gray, 40), linewidth=1)
+
+// 밴드 배경 채움
+upperPlot = plot(i_showBands ? upperBand : na, display=display.none)
+lowerPlot = plot(i_showBands ? lowerBand : na, display=display.none)
+fill(upperPlot, lowerPlot, color=color.new(color.gray, 88), title="밴드 배경")
+
+// EMA8 / EMA200
+plot(i_showEma8   ? ema8   : na, "EMA8",   color=color.new(color.orange, 0), linewidth=1)
+plot(i_showEma200 ? ema200 : na, "EMA200", color=color.new(color.white,  0), linewidth=1, style=plot.style_circles)
+
+// 진입 신호 마커
+plotshape(i_showSignals and longCondition,  title="롱 진입", location=location.belowbar,
+          style=shape.triangleup,   size=size.small, color=color.new(color.green, 0))
+plotshape(i_showSignals and shortCondition, title="숏 진입", location=location.abovebar,
+          style=shape.triangledown, size=size.small, color=color.new(color.red,   0))
+
+// Step 1 상태 배경 (MACD 준비 구간 강조 — 상태 기억 기반)
+bgcolor(isMacdLongReady  and inSession ? color.new(color.green, 95) : na, title="롱 준비 구간")
+bgcolor(isMacdShortReady and inSession ? color.new(color.red,   95) : na, title="숏 준비 구간")
+
+// ─── MACD 서브플롯 (별도 패널) ───────────────────────────────────────────────
+// 아래 코드는 overlay=true 이므로 직접 표시 안 됨
+// MACD 확인은 별도로 MACD 인디케이터를 추가하거나
+// 아래 주석을 해제하고 overlay=false 로 변경 후 사용
+
+// plot(macdLine,   "MACD Line",   color=color.blue)
+// plot(signalLine, "Signal Line", color=color.orange)
+// plot(macdHist,   "Histogram",   color=macdHist >= 0 ? color.green : color.red, style=plot.style_histogram)
+// hline(0, "Zero Line", color=color.gray)

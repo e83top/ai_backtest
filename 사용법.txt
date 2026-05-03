@@ -1,0 +1,18 @@
+[data/tick_aggregator.py] 작성일: 2026-05-02
+  위치: data/tick_aggregator.py
+  실행: python data/tick_aggregator.py data/raw/MNQ_tick_0401_0430.csv
+  입력: NT8 틱 CSV (세미콜론 구분, 헤더 없음, 컬럼: timestamp;last;bid;ask;vol)
+  출력: data/raw/MNQ_tick_500T.parquet ~ MNQ_tick_3000T.parquet (5개)
+  주의: 1.68 GB 파일 단일 패스 처리 (약 2~3분 소요), 단일 청크에 500T~3000T 동시 집계
+  ─────────────────────────────────────────────────────────────────────────────
+
+[grid_search.py --label] 추가일: 2026-05-02
+  실행: python grid_search.py --data <parquet> --phase A --label tick500
+  용도: 출력 파일에 접미사 추가 (grid_results_A_tick500.csv) — 틱차트별 결과 구분
+  ─────────────────────────────────────────────────────────────────────────────
+
+[report/틱차트리포트.md] 작성일: 2026-05-02
+  위치: report/틱차트리포트.md
+  내용: 500T/1000T/1500T/2000T/3000T Phase A~C 결과, 분봉 대비 비교, 전략별 최적 틱 크기
+  주요 결론: 2000T/3000T 탈락, 1500T TrendMACD/S1 최고 EV(+104.5), 분봉 CloudBB 여전히 우위
+  ─────────────────────────────────────────────────────────────────────────────
